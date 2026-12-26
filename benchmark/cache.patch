@@ -1,0 +1,17 @@
+diff --git a/tests/test_ps1_invocations.py b/tests/test_ps1_invocations.py
+index f6757d56..e69dd01e 100644
+--- a/tests/test_ps1_invocations.py
++++ b/tests/test_ps1_invocations.py
+@@ -43,6 +43,7 @@ Parameters are read out of the scripts themselves (`param( ... )`), so a script
+ parameter fails the pages that still pass the old one instead of letting them go stale.
+ Run from the repository root: python3 -m unittest discover -s tests -v
+ """
++import functools
+ import re
+ import tempfile
+ import unittest
+@@ -315,2 +316,4 @@ def importable_files():
++# The pages name the same few scripts thousands of times, and each bare name walks the whole checkout.
++@functools.lru_cache(maxsize=None)
+ def resolve_in_repo(token, root=None):
+     """The script sources a documented path could name, from the repository root.

@@ -1,0 +1,78 @@
+name: Compare tools tests
+
+on:
+  push:
+    branches: [ci/theo-tools-benchmark-20261226]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.repository == 'kalebty/cleanyourtv'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Prepare two independent trees of the same public revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=3fec8ad83ab18090aa54b6e74e224f738ab8a088
+          test "$(git rev-parse HEAD^)" = "$base"
+          work=$(mktemp -d "$RUNNER_TEMP/compare.XXXXXXXX")
+          echo "COMPARE_DIR=$work" >> "$GITHUB_ENV"
+          for variant in serial pair; do
+            git clone --no-checkout --no-hardlinks --quiet . "$work/$variant"
+            git -C "$work/$variant" switch --detach --quiet "$base"
+            test "$(git -C "$work/$variant" rev-parse HEAD)" = "$base"
+            mkdir -m 700 "$work/$variant/tools/adbkey"
+            python3 -m venv "$work/$variant/tools/venv"
+          done
+          serial="$work/serial/tools/venv/bin/python"
+          "$serial" -m pip wheel --disable-pip-version-check -q -r "$work/serial/tools/requirements.txt" -w "$work/deps"
+          for variant in serial pair; do
+            py="$work/$variant/tools/venv/bin/python"
+            "$py" -m pip install -q --no-index --find-links "$work/deps" -r "$work/$variant/tools/requirements.txt"
+            "$py" -m pip freeze > "$work/$variant.packages"
+          done
+          cmp "$work/serial.packages" "$work/pair.packages"
+          git -C "$work/pair" apply --check "$GITHUB_WORKSPACE/benchmark/cache.patch"
+          git -C "$work/pair" apply "$GITHUB_WORKSPACE/benchmark/cache.patch"
+          git -C "$work/pair" diff --check
+      - name: Measure serial and two workers on the same runner
+        shell: bash
+        env:
+          CLEANYOURTV_STRICT: ""
+        run: |
+          set -euo pipefail
+          for variant in serial pair; do
+            cd "$COMPARE_DIR/$variant"
+            mkdir -m 700 "$COMPARE_DIR/$variant-home" "$COMPARE_DIR/$variant-tmp"
+            mode=(--serial)
+            if [[ "$variant" = pair ]]; then mode=(--jobs 2); fi
+            echo "$variant"
+            time env -i PATH="$PWD/tools/venv/bin:$PATH" HOME="$COMPARE_DIR/$variant-home" TMPDIR="$COMPARE_DIR/$variant-tmp" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 CLEANYOURTV_STRICT="" tools/venv/bin/python -B "$GITHUB_WORKSPACE/benchmark/shard_unittest.py" "${mode[@]}" --record "$COMPARE_DIR/$variant.json"
+          done
+          python3 -I - "$COMPARE_DIR/serial.json" "$COMPARE_DIR/serial-tmp" "$COMPARE_DIR/pair.json" "$COMPARE_DIR/pair-tmp" <<'PY_COMPARE'
+          from pathlib import Path
+          import json, re, sys
+          def read(path, temp):
+              data = json.loads(Path(path).read_text())
+              # This one skipped PowerShell subtest includes its randomly named fixture.
+              name = 'test_restore_command_line.RestoreCommandLineTest.test_restore_ps1_already_answers_both_shapes'
+              prefix = re.escape(name + " (args=('")
+              root = re.escape(str(Path(temp).resolve()))
+              pattern = re.compile("^(" + prefix + ")" + root + r"(?:/tmp[a-z0-9_]{8}){1,2}(?=/repo/examples/my-tv/debloat\.txt')")
+              data['skipped_ids'] = sorted(pattern.sub(r"\1<fixture>", i) for i in data['skipped_ids'])
+              return data
+          if read(*sys.argv[1:3]) != read(*sys.argv[3:5]):
+              raise SystemExit("Started or skipped test identities changed")
+          print("Started and skipped IDs agree, including multiplicities (one fixture path normalized if present).")
+          PY_COMPARE
