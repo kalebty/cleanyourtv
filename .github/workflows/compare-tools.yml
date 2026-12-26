@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
@@ -25,7 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           base=3fec8ad83ab18090aa54b6e74e224f738ab8a088
-          test "$(git rev-parse HEAD^)" = "$base"
+          test "$(git rev-parse HEAD^^)" = "$base"
           work=$(mktemp -d "$RUNNER_TEMP/compare.XXXXXXXX")
           echo "COMPARE_DIR=$work" >> "$GITHUB_ENV"
           for variant in serial pair; do
@@ -52,15 +52,18 @@ jobs:
           CLEANYOURTV_STRICT: ""
         run: |
           set -euo pipefail
+          # RUNNER_TEMP contains a literal work/ component. The walk tests need
+          # a neutral fixture parent outside both source path prefixes.
+          fixtures=$(mktemp -d /tmp/compare-fixtures.XXXXXXXX)
           for variant in serial pair; do
             cd "$COMPARE_DIR/$variant"
-            mkdir -m 700 "$COMPARE_DIR/$variant-home" "$COMPARE_DIR/$variant-tmp"
+            mkdir -m 700 "$COMPARE_DIR/$variant-home" "$fixtures/$variant"
             mode=(--serial)
             if [[ "$variant" = pair ]]; then mode=(--jobs 2); fi
             echo "$variant"
-            time env -i PATH="$PWD/tools/venv/bin:$PATH" HOME="$COMPARE_DIR/$variant-home" TMPDIR="$COMPARE_DIR/$variant-tmp" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 CLEANYOURTV_STRICT="" tools/venv/bin/python -B "$GITHUB_WORKSPACE/benchmark/shard_unittest.py" "${mode[@]}" --record "$COMPARE_DIR/$variant.json"
+            time env -i PATH="$PWD/tools/venv/bin:$PATH" HOME="$COMPARE_DIR/$variant-home" TMPDIR="$fixtures/$variant" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 CLEANYOURTV_STRICT="" tools/venv/bin/python -B "$GITHUB_WORKSPACE/benchmark/shard_unittest.py" "${mode[@]}" --record "$COMPARE_DIR/$variant.json"
           done
-          python3 -I - "$COMPARE_DIR/serial.json" "$COMPARE_DIR/serial-tmp" "$COMPARE_DIR/pair.json" "$COMPARE_DIR/pair-tmp" <<'PY_COMPARE'
+          python3 -I - "$COMPARE_DIR/serial.json" "$fixtures/serial" "$COMPARE_DIR/pair.json" "$fixtures/pair" <<'PY_COMPARE'
           from pathlib import Path
           import json, re, sys
           def read(path, temp):
